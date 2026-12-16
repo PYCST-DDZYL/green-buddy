@@ -101,6 +101,8 @@ vec2 FZ(vec2 p) { return harm(b0, kc.x, ks.x, p) + harm(b1, kc.y, ks.y, p) + har
 // layer (level * 4 + harmonic); two levels mixed by lmix while it changes level
 uniform highp sampler2DArray HA, BA;
 uniform float lmix, copyMode, la, lb;
+uniform float logoT; // copy mode: the orange logo's one-side-bigger (per unit across the print)
+uniform vec4 logoM; // copy mode: the orange logo's change of shape, m00 m01 m10 m11 (minus identity)
 vec2 lvWarp(highp sampler2DArray t, float l, vec2 p) {
   float b = l * 4.0;
   vec4 v0 = texture(t, vec3(p, b)), v1 = texture(t, vec3(p, b + 1.0)), v2 = texture(t, vec3(p, b + 2.0)), v3 = texture(t, vec3(p, b + 3.0));
@@ -135,6 +137,9 @@ uniform float eyeRigid;
 vec2 bodyFwd(vec2 p) {
   vec2 r = (p - logo.xy) / logo.zw;
   vec2 aff = LC + LX * r.x + LY * r.y;
+  // copy mode: like the orange's print on a round belly, one side grows as the
+  // other shrinks (swung left: left side small, right side big; and back)
+  aff += logoT * r.x * vec2(r.x * logo.z * grid.x, r.y * logo.w * grid.y);
   vec2 d = mix(FB(p), aff, 1.0 - sstep(1.05, 1.6, length(r))) / grid;
   // logo: squashed and swung about its centre, fading out past its rim
   float w = 1.0 - sstep(0.85, 1.6, length(r));
@@ -229,6 +234,12 @@ void main() {
   LC = FB(logo.xy);
   LX = 0.5 * (FB(logo.xy + ex) - FB(logo.xy - ex));
   LY = 0.5 * (FB(logo.xy + ey) - FB(logo.xy - ey));
+  if (copyMode > 0.5) {
+    // the print changes shape exactly as the orange's does (its own recorded
+    // stretch / squeeze / turn, a 2x2 matrix minus 1); the field only carries it
+    LX = vec2(logoM.x, logoM.z) * logo.z * grid.x;
+    LY = vec2(logoM.y, logoM.w) * logo.w * grid.y;
+  }
   vec2 pb = uv, ph = uv;
   for (int i = 0; i < 10; i++) { pb += 0.75 * (uv - bodyFwd(pb) - pb); ph += 0.75 * (uv - headFwd(ph) - ph); }
   vec4 bk = inside(pb) ? texture(back, pb) : vec4(0.0);
@@ -625,7 +636,11 @@ function frame(now) {
 const ORANGE = { hz: [0.33, 0.52, 0.75, 1.2, 1.9], amp: [0.2, 0.33, 0.45, 0.68, 0.95] }
 // On top of the orange's motion: the hair trails the head (radians per grid px
 // of lag, the lag in sway phase), the logo's 3D turn (radians; grid px for half of it).
-const COPY = { hair: 0.0045, hairMax: 0.1, hairLag: 0.9, yaw: 0.5, yawSoft: 14 }
+// logo: how much of the orange logo's own change of shape is used (1 = all; on
+// SM's larger print the body around it adds some, so a little less matches the orange)
+// taper: the orange logo's one-side-bigger (3D on the round belly); its rays make
+// it show more than on SM's print, so SM takes 2.5x to look as strong
+const COPY = { hair: 0.0045, hairMax: 0.1, hairLag: 0.9, logo: 0.75, taper: 2.5 }
 let oPhase = 0, oHz = ORANGE.hz[0], oLv = 0
 function copyFrame(dt) {
   const k = 1 - Math.pow(0.02, dt) // the orange eases its sway this fast
@@ -662,9 +677,26 @@ function copyFrame(dt) {
   // (a turn about the middle of the head moves the top of the hair the furthest)
   const hx = lvAt('head', th), hLag = lvAt('head', th - COPY.hairLag)
   gl.uniform1f(U('hairRot'), COPY.hairMax * Math.tanh((COPY.hair * (hLag - hx)) / COPY.hairMax))
-  // the logo turns with the ball: further out to one side, it turns away more
-  // (narrower, its far side smaller), like print on a round belly
-  gl.uniform1f(U('logoYaw'), COPY.yaw * Math.tanh(lvAt('logo', th) / COPY.yawSoft))
+  // the logo changes shape exactly as the orange's does (recorded per level);
+  // no made-up 3D turn on top
+  gl.uniform1f(U('logoYaw'), 0)
+  const LM = [0, 0, 0, 0]
+  for (const [l, w] of [[a, 1 - m], [b, m]]) {
+    const H = meta.levels[l].logoA
+    if (!H) continue
+    for (let h = 0; h < H.length; h++) {
+      const c = Math.cos((h + 1) * th), sn = Math.sin((h + 1) * th)
+      for (let j = 0; j < 4; j++) LM[j] += w * st * COPY.logo * (H[h][j] * c + H[h][4 + j] * sn)
+    }
+  }
+  gl.uniform4f(U('logoM'), ...LM)
+  let LT = 0
+  for (const [l, w] of [[a, 1 - m], [b, m]]) {
+    const H = meta.levels[l].logoT
+    if (!H) continue
+    for (let h = 0; h < H.length; h++) LT += w * st * COPY.taper * (H[h][0] * Math.cos((h + 1) * th) + H[h][1] * Math.sin((h + 1) * th))
+  }
+  gl.uniform1f(U('logoT'), LT)
   // the eyes wander as the orange's do (a little, behind the sway)
   const oa = ORANGE.amp[a] + (ORANGE.amp[b] - ORANGE.amp[a]) * m
   gl.uniform2f(U('eyeOff'), HEAD.eyeX * oa * Math.sin(th - 0.8), HEAD.eyeY * oa * Math.sin(2 * th + 0.6))

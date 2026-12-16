@@ -47,6 +47,38 @@ def fit_level(lv):
     return np.stack([np.concatenate([X[1 + 2 * h], X[2 + 2 * h]], 1) for h in range(NH)])  # NH, N, 4
 
 
+def logo_affine(lv):
+    """The orange logo's own change of shape (stretch, squeeze, turn) as a 2x2
+    matrix per frame, fitted over the print's vertices (centre removed), minus the
+    identity, then fitted with harmonics of the phase: [NH][c00 c01 c10 c11 s00 s01 s10 s11].
+    It is dimensionless, so it carries over to SM's logo as it is."""
+    uv = np.array(meshes[0]['uv']).reshape(-1, 2)
+    on = np.hypot((uv[:, 0] - 0.2563) / 0.0635, (uv[:, 1] - 0.6167) / 0.1187) < 1.05
+    P0 = rest[0][on]
+    X0 = P0 - P0.mean(0)
+    xn = X0[:, 0] / np.abs(X0[:, 0]).max()  # -1 .. 1 across the print
+    d = json.load(open(os.path.join(REC, f'lv{lv}.json')))
+    ph = np.array([f['phase'] for f in d['frames']])
+    # Y ~ A X0 + t * xn * X0: the 2x2 change of shape, plus t: one side bigger,
+    # the other smaller (the print turning on the round belly, like 3D)
+    M = []
+    for f in d['frames']:
+        P = np.array(f['v'][0]).reshape(-1, 2)[on]
+        Y = P - P.mean(0)
+        sol = np.linalg.lstsq(np.hstack([X0, xn[:, None] * X0]), Y, rcond=None)[0]  # 4 x 2
+        A = sol[:2].T
+        t = 0.5 * (sol[2, 0] + sol[3, 1])
+        M.append(list((A - np.eye(2)).ravel()) + [t])
+    M = np.array(M)
+    cols = [np.ones_like(ph)]
+    for h in range(1, NH + 1):
+        cols += [np.cos(h * ph), np.sin(h * ph)]
+    C = np.linalg.lstsq(np.stack(cols, 1), M, rcond=None)[0]
+    A = [list(map(float, np.concatenate([C[1 + 2 * h, :4], C[2 + 2 * h, :4]]))) for h in range(NH)]
+    T = [[float(C[1 + 2 * h, 4]), float(C[2 + 2 * h, 4])] for h in range(NH)]
+    return A, T
+
+
 # the picture the motion is spread over: orange local px, at half size
 S = 0.5
 OX0, OY0 = 0.0, -40.0
@@ -258,7 +290,9 @@ for lv in range(5):
     def pt(f, u, v):
         return f[min(GH - 1, int(v * GH)), min(GW - 1, int(u * GW))]
     L = meta['logo']
-    levels.append({'head': pt(fields['head'], 940 * k / FW_, 320 * k / FH_).tolist(),
+    lA, lT = logo_affine(lv)
+    levels.append({'logoA': lA, 'logoT': lT,
+                   'head': pt(fields['head'], 940 * k / FW_, 320 * k / FH_).tolist(),
                    'butt': pt(fields['body'], 0.5, 0.9).tolist(),
                    'logo': pt(fields['body'], L['u'], L['v']).tolist()})
     print(f'lv{lv}: logo h1 x {levels[-1]["logo"][0][0]:.1f},{levels[-1]["logo"][0][2]:.1f}  head h1 x {levels[-1]["head"][0][0]:.1f},{levels[-1]["head"][0][2]:.1f}')
