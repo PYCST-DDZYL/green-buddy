@@ -1,4 +1,4 @@
-' Starts 绿色小人 (no console window). Uses the Electron that DA already downloaded.
+' Starts SM (绿色小人) with no console window; any arguments (--claude-pid=..., --session=...) are passed on. Uses the Electron that DA already downloaded.
 Set fso = CreateObject("Scripting.FileSystemObject")
 dir = fso.GetParentFolderName(WScript.ScriptFullName) & "\app"
 exe = "D:\Download\Github project\wobble-buddy\app\node_modules\electron\dist\electron.exe"
@@ -8,4 +8,8 @@ If Not fso.FileExists(exe) Then
 End If
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = dir
-sh.Run """" & exe & """ """ & dir & """ --summon", 0, False
+args = ""
+For Each a In WScript.Arguments
+  args = args & " """ & a & """"
+Next
+sh.Run """" & exe & """ """ & dir & """ --summon" & args, 0, False

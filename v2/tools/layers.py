@@ -90,6 +90,10 @@ np.save('head_mask.npy',head); np.save('belly_mask.npy',belly)
 out=1200; oh=round(out*H/W)
 R=lambda x: cv2.resize(x,(out,oh),interpolation=cv2.INTER_AREA)
 Image.fromarray(np.dstack([R(rgb),R(A)])).save('../app/figure.png',optimize=True)
+# loose bits of the hair outline left on the back layer would show when the
+# hair swings: keep only the body itself
+_n,_lab,_st,_=cv2.connectedComponentsWithStats((backA>8).astype(np.uint8))
+backA=np.where(cv2.dilate((_lab==1+np.argmax(_st[1:,4])).astype(np.uint8),np.ones((5,5),np.uint8))>0,backA,0).astype(backA.dtype)
 Image.fromarray(np.dstack([R(back),R(backA)])).save('../app/back.png',optimize=True)
 m=np.dstack([R((headA*255).astype(np.uint8)),R((frontA*255).astype(np.uint8)),R((hairW*255).astype(np.uint8))])
 Image.fromarray(m).save('../app/layers.png')

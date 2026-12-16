@@ -44,7 +44,7 @@ const PAGES = {
   try: {
     title: '试晃',
     render: () => [
-      note('不用跑任务也能看。「放一遍」放整组，点某一项只放那个，再点就停。'),
+      note('不用跑任务也能看。「一直放」循环放整组，点某一项就一直放那个；会一直晃，按「■ 停止」或再点一次才停。'),
       ...(state.tryGroups || []).flatMap(g => [section(g), group(g.steps.map((label, i) => tryRow(g, i, label)))]),
     ],
   },
@@ -124,7 +124,7 @@ function section(g) {
   const whole = !!t && t.group === g.id && t.only === null
   const s = el('div', 'sect')
   s.appendChild(el('span', 'label', g.title))
-  const b = el('button', 'play', whole ? '■ 停止' : '▶ 放一遍')
+  const b = el('button', 'play', whole ? '■ 停止' : '▶ 一直放')
   b.addEventListener('click', () => settings.tryOut(g.id, null))
   s.appendChild(b)
   return s

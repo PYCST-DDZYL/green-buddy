@@ -83,6 +83,10 @@ ipcMain.handle('warp', () => ({
   meta: JSON.parse(fs.readFileSync(path.join(__dirname, 'warp.json'), 'utf8')),
   head: fs.readFileSync(path.join(__dirname, 'warp_head.bin')),
   body: fs.readFileSync(path.join(__dirname, 'warp_body.bin')),
+  // the orange's own motion, every level (tools/orange_rec + tools/orange_map.py)
+  orange: ['head', 'body'].every(n => fs.existsSync(path.join(__dirname, `warp_orange_${n}.bin`)))
+    ? { head: fs.readFileSync(path.join(__dirname, 'warp_orange_head.bin')), body: fs.readFileSync(path.join(__dirname, 'warp_orange_body.bin')) }
+    : null,
 }))
 const configFile = () => path.join(app.getPath('userData'), 'config.json')
 const DEFAULT_FX = {
@@ -539,7 +543,7 @@ function createWindow() {
   })
   win.setAlwaysOnTop(true, 'floating')
   passThrough(true)
-  win.loadFile(path.join(__dirname, 'index.html'))
+  win.loadFile(path.join(__dirname, 'index.html'), { query: { mouth: process.env.WOBBLE_MOUTH || config.mouthStyle || 'open' } })
   win.on('moved', () => {
     if (!dragging) fitToScreen()
   })
@@ -715,11 +719,20 @@ app.whenReady().then(() => {
           await wait(200)
           for (let i = 0; i < Math.round(sec * 30); i++) {
             t += 1000 / 30
+            if (process.env.WOBBLE_PHASES) {
+              // WOBBLE_PHASES=<json file of phases>: one frame at each, at this level
+              const ph = JSON.parse(fs.readFileSync(process.env.WOBBLE_PHASES, 'utf8'))
+              if (i >= ph.length) break
+              await win.webContents.executeJavaScript(`window.__lockPhase = ${ph[i]}`)
+            }
             await win.webContents.executeJavaScript(`window.__demo(${t}, ${i === 15 && lv <= 1})`)
             await wait(45)
             const img = await win.webContents.capturePage()
             fs.writeFileSync(path.join(snapDir, `f${String(k++).padStart(4, '0')}_lv${lv}.png`), img.toPNG())
           }
+          const st = await win.webContents.executeJavaScript('JSON.stringify(window.__stats || {}); ')
+          fs.appendFileSync(path.join(snapDir, 'console.txt'), `lv${lv} ${st}\n`)
+          await win.webContents.executeJavaScript('window.__stats = {}')
         }
         app.quit()
       })()
@@ -802,9 +815,10 @@ app.whenReady().then(() => {
         fs.writeFileSync(path.join(snapDir, `settings_${name}.png`), img.toPNG())
       }
       // 试晃: one idle act alone, then a whole group; the buddy and the page while each plays.
-      for (const [group, only, at, name] of [['idle', 0, 2500, 'hum'], ['idle', 1, 3200, 'gum'], ['busy', null, 6200, 'busy']]) {
+      for (const [group, only, at, name] of [['idle', 0, 2500, 'hum'], ['idle', 1, 3200, 'gum'], ['busy', null, 13000, 'busy']]) {
         runTry(group, only)
         await new Promise(r => setTimeout(r, at))
+        fs.appendFileSync(path.join(snapDir, 'console.txt'), `TRY ${name} after ${at}ms still on=${!!trying} k=${trying && trying.k}\n`)
         await sw.webContents.executeJavaScript(`page.scrollTop = ${group === 'idle' ? 1e4 : 0}`)
         await new Promise(r => setTimeout(r, 100))
         fs.writeFileSync(path.join(snapDir, `try_${name}.png`), (await win.webContents.capturePage()).toPNG())
@@ -1026,8 +1040,8 @@ ipcMain.on('zoom', (_, dir) => setScale(config.scale * (dir > 0 ? 1.08 : 1 / 1.0
 // ---- settings panel ------------------------------------------------------------
 let settingsWin = null
 // 试晃: a few states, in groups, to watch without running a task: a whole
-// group in order, or one state alone. A caption on the buddy says which one it
-// is; pressing the same thing again stops it.
+// group in order, or one state alone, until stopped (it never ends on its own).
+// A caption on the buddy says which one it is; pressing the same thing again stops it.
 // A step: [level, caption, ms, idle act to start (level 0 only)].
 const TRY = [
   {
@@ -1081,10 +1095,11 @@ function runTry(group, only) {
   stopTry()
   if (again) return
   trying = { group, only, order: only === null ? g.steps.map((_, i) => i) : [only], k: -1, timer: null }
+  // it keeps going until stopped: one state stays on (an idle act is played
+  // again each time it ends), a whole group goes round and round
   const step = () => {
     if (!trying) return
-    trying.k++
-    if (trying.k >= trying.order.length) return stopTry()
+    trying.k = (trying.k + 1) % trying.order.length
     const [lv, , ms, act] = g.steps[trying.order[trying.k]]
     config.manualLevel = lv
     sendLevel()

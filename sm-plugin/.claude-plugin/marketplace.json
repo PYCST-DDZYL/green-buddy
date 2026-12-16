@@ -1,0 +1,6 @@
+{
+  "name": "sm-plugin",
+  "owner": { "name": "PYCST-DDZYL" },
+  "description": "SM, the green desktop buddy (local)",
+  "plugins": [{ "name": "sm-plugin", "source": "./", "description": "Type /SM (or /sm) to call SM, the green desktop buddy." }]
+}

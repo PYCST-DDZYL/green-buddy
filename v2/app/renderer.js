@@ -8,11 +8,18 @@
 // The levels main.js sends: 0 闲着 .. 4 狂晃; anything else is treated as 闲着.
 // amp 1 at refHz is the reference GIF exactly (快晃).
 const LEVELS = [
-  { amp: 0.22, hz: 0.55 }, // 0 闲着 · 轻轻摇
-  { amp: 0.4, hz: 0.8 }, // 1 思考 · 慢晃
-  { amp: 0.65, hz: 1.15 }, // 2 中晃
-  { amp: 1.0, hz: 1 }, // 3 快晃 = 参考动图（hz 1 = its own speed）
-  { amp: 1.0, hz: 1.35 }, // 4 狂晃
+  // hw: how much of each harmonic of the reference sway is used. The 2nd is the
+  // main swing; the others are the little catches in it, which look stiff and
+  // jerky when played slowly, so the slow levels keep mostly the round swing.
+  // Speeds are the orange buddy's: 0.33 / 0.52 / 0.75 / 1.2 / 1.9 sways a second
+  // (the reference GIF's main swing runs 3.23 times a second at hz 1).
+  // pud: how much pudding (soft body, bottom wobble, logo stretch): none when
+  // calm, the most when shaken hard.
+  { amp: 0.21, hz: 0.33 / 3.23, hw: [0.3, 1, 0.15, 0.1], pud: 0 }, // 0 闲着 · 轻轻摇
+  { amp: 0.35, hz: 0.52 / 3.23, hw: [0.5, 1, 0.3, 0.2], pud: 0 }, // 1 思考 · 慢晃
+  { amp: 0.47, hz: 0.75 / 3.23, hw: [0.7, 1, 0.6, 0.45], pud: 0.35 }, // 2 中晃
+  { amp: 0.72, hz: 1.2 / 3.23, hw: [1, 1, 1, 1], pud: 1 }, // 3 快晃
+  { amp: 1.0, hz: 1.9 / 3.23, hw: [1, 1, 0.85, 0.75], pud: 1.6 }, // 4 狂晃
 ]
 let level = 0
 let fx = { strength: 1, speed: 1 }
@@ -43,7 +50,7 @@ in vec2 pos;
 uniform vec4 rect;
 out vec2 uv;
 void main() {
-  uv = pos;
+  uv = mix(vec2(-0.14), vec2(1.14), pos); // a margin round the picture: swung parts may leave it
   gl_Position = vec4(mix(rect.x, rect.z, pos.x), mix(rect.y, rect.w, pos.y), 0.0, 1.0);
 }`
 // Three layers like a Live2D rig: back (body, arms, what is behind the head),
@@ -65,38 +72,150 @@ uniform vec2 eyeOff;   // grid px, inside the irises
 uniform vec4 eyes;     // iris centres (uv): left.xy, right.xy
 uniform vec2 eyeR;     // full-effect radius, fade-out radius (uv x)
 uniform float tilt;    // head tilt, radians, about pivot
+uniform float headTurn; // grid px: the head turns left / right, the face slides more than its outline
+uniform vec3 headBox;  // head centre x, half width (uv x), centre y
 uniform vec2 pivot;
 uniform vec4 logo;     // centre uv, radius uv
 uniform vec2 squash;   // logo scale x, y
 uniform vec2 logoShift; // grid px: the logo wobbles behind the belly (jelly)
 uniform vec2 butt;     // grid px, bottom of the body
+uniform float hairRot; // radians: the whole head of hair swings (weighted by lay.b)
+uniform vec2 hairPivot;
+uniform float logoRot; // radians: the logo swings about its centre
+uniform vec4 mouth;    // mouth centre uv, full-effect radius, fade radius (uv x)
+uniform vec2 mouthS;   // mouth scale x, y
+uniform vec2 jelly;    // pudding: top lags sideways (grid px), height squash (scale - 1)
+uniform vec2 wave;     // grid px: the belly and the bottom trail the sway one after the other
+uniform float logoSkew; // the logo leans as the wave passes through it
+uniform float logoYaw;  // radians: the logo turns with the body like print on a ball (perspective)
+uniform float lean;    // radians: the whole figure twists left / right about its bottom
+uniform float anchor;  // grid px: holds the bottom back against the reference sway
+uniform vec2 leanPivot;
+uniform float turn;    // grid px: the body turns like a ball, its surface rolls sideways
+uniform vec3 turnBox;  // centre x, half width (uv), top of the turning part (uv y)
 out vec4 color;
 vec2 harm(sampler2D t, float c, float s, vec2 p) { vec4 v = texture(t, p); return v.xy * c + v.zw * s; }
-vec2 FH(vec2 p) { return (harm(h0, kc.x, ks.x, p) + harm(h1, kc.y, ks.y, p) + harm(h2, kc.z, ks.z, p) + harm(h3, kc.w, ks.w, p)) * ampH; }
-vec2 FB(vec2 p) { return (harm(b0, kc.x, ks.x, p) + harm(b1, kc.y, ks.y, p) + harm(b2, kc.z, ks.z, p) + harm(b3, kc.w, ks.w, p)) * ampB; }
+vec2 FA(vec2 p) { return harm(h0, kc.x, ks.x, p) + harm(h1, kc.y, ks.y, p) + harm(h2, kc.z, ks.z, p) + harm(h3, kc.w, ks.w, p); }
+vec2 FZ(vec2 p) { return harm(b0, kc.x, ks.x, p) + harm(b1, kc.y, ks.y, p) + harm(b2, kc.z, ks.z, p) + harm(b3, kc.w, ks.w, p); }
+// copy mode (the orange's motion): every level's warp in one texture array per
+// layer (level * 4 + harmonic); two levels mixed by lmix while it changes level
+uniform highp sampler2DArray HA, BA;
+uniform float lmix, copyMode, la, lb;
+vec2 lvWarp(highp sampler2DArray t, float l, vec2 p) {
+  float b = l * 4.0;
+  vec4 v0 = texture(t, vec3(p, b)), v1 = texture(t, vec3(p, b + 1.0)), v2 = texture(t, vec3(p, b + 2.0)), v3 = texture(t, vec3(p, b + 3.0));
+  return v0.xy * kc.x + v0.zw * ks.x + v1.xy * kc.y + v1.zw * ks.y + v2.xy * kc.z + v2.zw * ks.z + v3.xy * kc.w + v3.zw * ks.w;
+}
+vec2 copyWarp(highp sampler2DArray t, vec2 p) {
+  vec2 a = lvWarp(t, la, p);
+  return lmix < 0.002 ? a : mix(a, lvWarp(t, lb, p), lmix);
+}
+vec2 FH(vec2 p) { return (copyMode > 0.5 ? copyWarp(HA, p) : FA(p)) * ampH; }
+vec2 FB(vec2 p) { return (copyMode > 0.5 ? copyWarp(BA, p) : FZ(p)) * ampB; }
 float sstep(float a, float b, float x) { return smoothstep(a, b, x); }
+// pudding: the top of the body trails the bottom and the whole thing settles
+// a touch lower at each end of a swing; the head rides along at the neck
+// the whole figure (body, arms, head alike) leans about the bottom middle
+vec2 leanAt(vec2 p) {
+  vec2 q = (p - leanPivot) * vec2(aspect, 1.0);
+  float c = cos(lean), s = sin(lean);
+  return (vec2(c * q.x - s * q.y, s * q.x + c * q.y) - q) / vec2(aspect, 1.0);
+}
+vec2 jellyAt(vec2 p) {
+  float w = 1.0 - sstep(0.3, 0.97, p.y);
+  return vec2(jelly.x / grid.x * w, (p.y - 0.97) * jelly.y);
+}
 // over the logo the measured flow is swapped for its smooth (affine) part,
 // so the print moves as one piece and its white rim is never smeared
 vec2 LC, LX, LY;
+// the eyes move as one piece (the warp at each eye's centre): turning, they are
+// carried along but never stretched (no one eye big, the other small)
+vec2 E1, E2;
+uniform float eyeRigid;
 vec2 bodyFwd(vec2 p) {
   vec2 r = (p - logo.xy) / logo.zw;
   vec2 aff = LC + LX * r.x + LY * r.y;
   vec2 d = mix(FB(p), aff, 1.0 - sstep(1.05, 1.6, length(r))) / grid;
-  // logo: squashed about its centre, fading out past its rim
+  // logo: squashed and swung about its centre, fading out past its rim
   float w = 1.0 - sstep(0.85, 1.6, length(r));
   d += (p - logo.xy) * (squash - 1.0) * w;
+  d.x += (p.y - logo.y) * logoSkew * w;
+  {
+    // 3D: the logo turns away like a picture on a ball. It narrows, and the
+    // side turning away gets smaller while the near side stays big.
+    float sa = sin(logoYaw), ca = cos(logoYaw);
+    float den = 1.0 + r.x * sa / 1.6;
+    vec2 r2 = vec2(r.x * ca, r.y) / den;
+    d += (r2 - r) * logo.zw * w;
+  }
+  {
+    vec2 q = (p - logo.xy) * vec2(aspect, 1.0);
+    float a = logoRot * w, c = cos(a), s = sin(a);
+    d += (vec2(c * q.x - s * q.y, s * q.x + c * q.y) - q) / vec2(aspect, 1.0);
+  }
   float wc = 1.0 - sstep(0.3, 1.5, length(r));
   d += logoShift / grid * wc;
+  // the twist bends at the waist: the upper body and head lean, the bottom stays
+  d += jellyAt(p) + leanAt(p) * (1.0 - sstep(0.3, 0.72, p.y));
+  d.x += anchor * sstep(0.5, 0.95, p.y) / grid.x;
+  {
+    // turning: the middle of the surface slides furthest, the outline stays
+    float u = clamp((p.x - turnBox.x) / turnBox.y, -1.0, 1.0);
+    // the logo rides the surface like a sticker: it slides as one piece (the
+    // squeeze of the roll goes to the plain fur around it, not the print)
+    float uL = clamp((logo.x - turnBox.x) / turnBox.y, -1.0, 1.0);
+    u = mix(u, uL, 1.0 - sstep(0.9, 1.7, length(r)));
+    float wy = sstep(turnBox.z, turnBox.z + 0.27, p.y) * (1.0 - sstep(0.78, 0.99, p.y)); // the bottom's outline stays put
+    float wyL = sstep(turnBox.z, turnBox.z + 0.27, logo.y) * (1.0 - sstep(0.78, 0.99, logo.y));
+    wy = mix(wy, wyL, 1.0 - sstep(0.9, 1.7, length(r)));
+    // only the inside turns: fade to nothing at the body's own outline
+    float inner = sstep(0.45, 0.98, textureLod(back, p, 6.5).a);
+    d.x += turn * cos(1.5707963 * u) * wy * inner / grid.x;
+  }
+  // the flesh sloshes left and right: the belly trails the sway, the bottom
+  // trails the belly (two pendulums in a chain, like the orange rig)
+  float wb = sstep(0.4, 0.62, p.y);
+  d.x += mix(wave.x, wave.y, sstep(0.55, 0.95, p.y)) * wb / grid.x;
   // the bottom lags behind and swings back (springy)
   d += butt / grid * sstep(0.62, 0.97, p.y);
   return d;
 }
 vec2 headFwd(vec2 p) {
-  vec2 d = FH(p) / grid;
+  vec2 d = FH(p);
+  if (eyeRigid > 0.5) {
+    vec2 q1 = (p - eyes.xy) * vec2(1.0, 1.0 / aspect), q2 = (p - eyes.zw) * vec2(1.0, 1.0 / aspect);
+    d = mix(d, E1, 1.0 - sstep(0.028, 0.06, length(q1)));
+    d = mix(d, E2, 1.0 - sstep(0.028, 0.06, length(q2)));
+  }
+  d = d / grid + jellyAt(pivot) + leanAt(p);
+  {
+    float u = clamp((p.x - headBox.x) / headBox.y, -1.0, 1.0);
+    float v = clamp((p.y - headBox.z) / (headBox.y * aspect), -1.0, 1.0);
+    d.x += headTurn * cos(1.5707963 * u) * (1.0 - 0.35 * v * v) / grid.x;
+  }
   vec2 v = (p - pivot) * vec2(aspect, 1.0);
   float c = cos(tilt), s = sin(tilt);
   d += (vec2(c * v.x - s * v.y, s * v.x + c * v.y) - v) / vec2(aspect, 1.0);
   d += hairOff / grid * texture(lay, p).b;
+  {
+    // the hair: swings as one piece about the middle of the head
+    vec2 q = (p - hairPivot) * vec2(aspect, 1.0);
+    // the fluffy top swings sideways, the higher the further; nothing moves up or
+    // down. layers.png blue (tools/hair_sway_weight.py) is 0 where the hair meets
+    // the face, ears and arms, so the hairline and the face stay as they are; the
+    // colour and height terms keep it off the green face and below the brows
+    float notFace = 1.0 - sstep(0.22, 0.42, textureLod(fig, p, 4.0).g);
+    // squared: only the outer fluffy tips flick; the hair otherwise goes with the head as one piece
+    float hw2 = texture(lay, p).b;
+    float a = hairRot * hw2 * hw2 * notFace * (1.0 - sstep(hairPivot.y - 0.06, hairPivot.y + 0.01, p.y));
+    d.x += a * max(0.0, -q.y) / aspect;
+  }
+  {
+    // the mouth: a soft little stretch now and then
+    vec2 m = (p - mouth.xy) * vec2(1.0, 1.0 / aspect);
+    float wm = 1.0 - sstep(mouth.z, mouth.w, length(m));
+    d += (p - mouth.xy) * (mouthS - 1.0) * wm;
+  }
   vec2 e1 = (p - eyes.xy) * vec2(1.0, 1.0 / aspect), e2 = (p - eyes.zw) * vec2(1.0, 1.0 / aspect);
   float we = max(1.0 - sstep(eyeR.x, eyeR.y, length(e1)), 1.0 - sstep(eyeR.x, eyeR.y, length(e2)));
   d += eyeOff / grid * we;
@@ -105,6 +224,8 @@ vec2 headFwd(vec2 p) {
 bool inside(vec2 p) { return p.x >= 0.0 && p.y >= 0.0 && p.x <= 1.0 && p.y <= 1.0; }
 void main() {
   vec2 ex = vec2(logo.z, 0.0), ey = vec2(0.0, logo.w);
+  E1 = FH(eyes.xy);
+  E2 = FH(eyes.zw);
   LC = FB(logo.xy);
   LX = 0.5 * (FB(logo.xy + ex) - FB(logo.xy - ex));
   LY = 0.5 * (FB(logo.xy + ey) - FB(logo.xy - ey));
@@ -139,13 +260,15 @@ const loc = gl.getAttribLocation(prog, 'pos')
 gl.enableVertexAttribArray(loc)
 gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
 
+// which face: 'open' (the original smile) or 'closed'
+const MOUTH = new URLSearchParams(location.search).get('mouth') || 'open'
 let meta = null
 let figW = 1
 let figH = 1
 let ready = false
 let box = { x0: 0, y0: 0, x1: 1, y1: 1 }
 // Picture points (in the 1986 x 2000 source): iris centres, the neck pivot.
-const SRC = { w: 1986, h: 2000, eyeL: [848, 340], eyeR: [1010, 313], pivot: [905, 560] }
+const SRC = { w: 1986, h: 2000, eyeL: [848, 340], eyeR: [1010, 313], pivot: [905, 560], hairPivot: [950, 330], mouth: [950, 477], head: [940, 320], headHalfW: 330 }
 
 let unit = 0
 function imageTexture(img, name, premult) {
@@ -162,7 +285,7 @@ function imageTexture(img, name, premult) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   gl.uniform1i(U(name), unit++)
 }
-function warpTextures(data, prefix) {
+function warpTextures(data, prefix, keep) {
   const q = new Int16Array(data.buffer, data.byteOffset, data.byteLength / 2)
   const n = meta.w * meta.h * 4
   for (let h = 0; h < meta.nh; h++) {
@@ -176,8 +299,25 @@ function warpTextures(data, prefix) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    if (keep) keep.push(t)
     gl.uniform1i(U(prefix + h), unit++)
   }
+}
+// copy mode: the orange's motion, all levels in one texture array per layer
+let copyOn = false
+function arrayTexture(data, name, W, H, layers, scale) {
+  const q = new Int16Array(data.buffer, data.byteOffset, data.byteLength / 2)
+  const f = new Float32Array(q.length)
+  for (let i = 0; i < q.length; i++) f[i] = q[i] / scale
+  gl.activeTexture(gl.TEXTURE0 + unit)
+  const t = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, t)
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA16F, W, H, layers, 0, gl.RGBA, gl.FLOAT, f)
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.uniform1i(U(name), unit++)
 }
 async function loadImage(src) {
   const img = new Image()
@@ -187,7 +327,7 @@ async function loadImage(src) {
 }
 
 async function load() {
-  const [img, backImg, layImg] = await Promise.all(['figure.png', 'back.png', 'layers.png'].map(loadImage))
+  const [img, backImg, layImg] = await Promise.all([MOUTH === 'closed' ? 'figure_closed.png' : 'figure.png', 'back.png', 'layers.png'].map(loadImage))
   figW = img.naturalWidth
   figH = img.naturalHeight
   {
@@ -215,14 +355,31 @@ async function load() {
   imageTexture(layImg, 'lay', false)
   const w = await buddy.warp()
   meta = w.meta
-  warpTextures(w.head, 'h')
-  warpTextures(w.body, 'b')
+  if (w.orange && meta.levels) {
+    // the orange's motion (the reference GIF's warps are not needed then)
+    const L = 5 * meta.orangeNH
+    arrayTexture(w.orange.head, 'HA', meta.orangeW, meta.orangeH, L, meta.orangeScale)
+    arrayTexture(w.orange.body, 'BA', meta.orangeW, meta.orangeH, L, meta.orangeScale)
+    // the 2D warp samplers are unused: point them at the picture's unit
+    for (let h = 0; h < 4; h++) { gl.uniform1i(U('h' + h), 0); gl.uniform1i(U('b' + h), 0) }
+    gl.uniform1f(U('copyMode'), 1)
+    copyOn = true
+  } else {
+    warpTextures(w.head, 'h')
+    warpTextures(w.body, 'b')
+    gl.uniform1f(U('copyMode'), 0)
+  }
   gl.uniform2f(U('grid'), meta.w, meta.h)
   gl.uniform1f(U('aspect'), figW / figH)
   const uvx = p => [p[0] / SRC.w, p[1] / SRC.h]
   gl.uniform4f(U('eyes'), ...uvx(SRC.eyeL), ...uvx(SRC.eyeR))
   gl.uniform2f(U('eyeR'), 20 / SRC.w, 36 / SRC.w)
   gl.uniform2f(U('pivot'), ...uvx(SRC.pivot))
+  gl.uniform2f(U('hairPivot'), ...uvx(SRC.hairPivot))
+  gl.uniform3f(U('headBox'), SRC.head[0] / SRC.w, SRC.headHalfW / SRC.w, SRC.head[1] / SRC.h)
+  gl.uniform2f(U('leanPivot'), 0.5, 0.97)
+  gl.uniform3f(U('turnBox'), (box.x0 + box.x1) / 2, (box.x1 - box.x0) / 2 + 0.01, 0.33)
+  gl.uniform4f(U('mouth'), ...uvx(SRC.mouth), 60 / SRC.w, 125 / SRC.w)
   const L = meta.logo
   gl.uniform4f(U('logo'), L.u, L.v, L.ru, L.rv)
   gl.enable(gl.BLEND)
@@ -245,13 +402,15 @@ function fit() {
   gl.viewport(0, 0, canvas.width, canvas.height)
   const bw = (box.x1 - box.x0) * figW
   const bh = (box.y1 - box.y0) * figH
-  const s = Math.min(W / bw, H / bh) * 0.88
-  const x = (W - bw * s) / 2 - box.x0 * figW * s
+  const s = Math.min(W / bw, H / bh) * 0.82
+  // a touch right of centre: flat out it leans further to the left
+  const x = (W - bw * s) / 2 + W * 0.025 - box.x0 * figW * s
   const y = H - bh * s - H * 0.03 - box.y0 * figH * s
   lay = { s, x, y }
   const cx = px => (px / W) * 2 - 1
   const cy = py => 1 - (py / H) * 2
-  gl.uniform4f(U('rect'), cx(x), cy(y), cx(x + figW * s), cy(y + figH * s))
+  const mx = 0.14 * figW * s, my = 0.14 * figH * s
+  gl.uniform4f(U('rect'), cx(x - mx), cy(y - my), cx(x + figW * s + mx), cy(y + figH * s + my))
 }
 window.addEventListener('resize', () => {
   fit()
@@ -262,7 +421,7 @@ window.addEventListener('resize', () => {
 function at(H, th) {
   let x = 0, y = 0
   for (let h = 0; h < H.length; h++) {
-    const c = Math.cos((h + 1) * th) - 1, s = Math.sin((h + 1) * th)
+    const c = (Math.cos((h + 1) * th) - 1) * hw[h], s = Math.sin((h + 1) * th) * hw[h]
     x += H[h][0] * c + H[h][2] * s
     y += H[h][1] * c + H[h][3] * s
   }
@@ -283,14 +442,38 @@ function step(sp, target, dt) {
 }
 const sp = {
   hairX: spring(2.6, 0.32), hairY: spring(2.6, 0.32),
-  logo: spring(2.6, 0.38),
+  logo: spring(2.6, 0.3),
+  hair: spring(3.6, 0.2),
+  jelly: spring(2.4, 0.32),
+  wave1: spring(2.6, 0.28), wave2: spring(2.6, 0.28),
+  lean: spring(3.0, 0.45),
+  turn: spring(5.0, 0.6),
+  mouth: spring(3.2, 0.3),
   butt: spring(2.2, 0.28),
   eyeX: spring(1.6, 0.55), eyeY: spring(1.6, 0.55),
   tilt: spring(1.2, 0.7),
 }
 // Idle: now and then a slow look to one side and back (head tilts a little).
 // Logo jelly: how much it squashes (fraction) and lags (grid px) as the belly swings.
-const LOGO = { squash: 0.065, shift: 0.8, soft: 6 }
+const LOGO = { squash: 0.025, shift: 1.8, rot: 0.03, soft: 6, fastBoost: 0 }
+// Now and then the logo and the mouth give a little wobble on their own.
+const KICK = { logoMin: 3, logoMax: 8, mouthMin: 4, mouthMax: 10 }
+let logoWait = 2, mouthWait = 3
+// The hair: a mass on a spring riding on the head; it lags and swings back.
+// Pudding body: how far the top trails (grid px) and how much it settles.
+const JELLY = { gain: 0.25, max: 3.5, squash: 0 }
+// Sloshing flesh: how far the belly / bottom trail (fraction of their lag), and the logo lean.
+const WAVE = { gain: 0.12, max: 6, skew: 0.015 }
+// Twist: the figure leans with the sway (radians per grid px of sway), more when shaken hard.
+const LEAN = { k: 0.0095, fast: 2.0 }
+// The bottom: keep this much of the reference's sideways sway (the orange keeps almost none).
+const ANCHOR = { keep: 0.3 }
+// Turning like the orange rig: how far the belly surface rolls (per grid px of sway).
+const TURN = { k: 12, max: 32, fast: 2.4, yaw: 0.35, yawSoft: 22 }
+// Head and eyes, like the orange rig: the head turns and tilts with the sway,
+// the eyes wander a little behind it (grid px; ~4 px on the picture per grid px).
+const HEAD = { turn: 9, tilt: 0.2, fast: 0.5, eyeX: 1.4, eyeY: 0.45 }
+const HAIR = { gain: 0.014, max: 0.1 }
 const IDLE = { gapMin: 6, gapMax: 13, len: 2.6, angle: 0.07 }
 let idleWait = 4
 // self-check demo: the main process steps time itself (fixed 30 fps), so a
@@ -301,6 +484,8 @@ let idle = null // { t, side }
 
 let phase = 0
 let amp = LEVELS[0].amp
+const hw = LEVELS[0].hw.slice()
+let pud = 0
 let hz = LEVELS[0].hz
 let fast = 0 // eased: how much of the "really fast" look is on (level 4)
 let busy = 0 // eased: level 3 and up (eyes react)
@@ -315,6 +500,8 @@ function frame(now) {
   const k = 1 - Math.exp(-dt * 2.2)
   amp += (Lv.amp * (fx.strength ?? 1) - amp) * k
   hz += (Lv.hz * (fx.speed ?? 1) - hz) * k
+  for (let h = 0; h < 4; h++) hw[h] += (Lv.hw[h] - hw[h]) * k
+  pud += (Lv.pud - pud) * k
   fast += ((level >= 4 ? 1 : 0) - fast) * (1 - Math.exp(-dt * 1.5))
   busy += ((level >= 3 ? 1 : 0) - busy) * (1 - Math.exp(-dt * 1.5))
   phase = (phase + dt * meta.refHz * hz * meta.period) % (meta.period * 1000)
@@ -332,15 +519,57 @@ function frame(now) {
   const hairX = 0, hairY = 0
   // logo: squashes across as the belly surface swings (keeps its area)
   const lagL = step(sp.logo, lx, dt)
-  const sx = 1 - LOGO.squash * Math.tanh(lagL / LOGO.soft)
-  const lShift = LOGO.shift * Math.tanh(lagL / LOGO.soft)
+  const lk = Math.tanh(lagL / LOGO.soft)
+  const sx = 1 - LOGO.squash * (0.55 + 0.45 * pud) * (1 + LOGO.fastBoost * fast) * lk
+  const lShift = LOGO.shift * lk
+  const lRot = -LOGO.rot * (1 + 0.4 * fast) * lk
+  if ((logoWait -= dt) <= 0) {
+    sp.logo.v += (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10)
+    logoWait = KICK.logoMin + Math.random() * (KICK.logoMax - KICK.logoMin)
+  }
+  // hair: rides on the head, lags behind and swings back; faster sway, faster swing
+  const lagH = step(sp.hair, headX, dt)
+  const hRot = HAIR.max * Math.tanh((lagH * HAIR.gain) / HAIR.max)
+  // mouth: bounces a touch with the head, and now and then on its own
+  const lagM = step(sp.mouth, headY * 0.6, dt)
+  if ((mouthWait -= dt) <= 0) {
+    sp.mouth.v += (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 5)
+    mouthWait = KICK.mouthMin + Math.random() * (KICK.mouthMax - KICK.mouthMin)
+  }
+  const my = 1 + 0.07 * Math.tanh(lagM / 2.5)
+  // pudding body
+  const lagJ = step(sp.jelly, lx, dt)
+  const jx = JELLY.max * Math.tanh((lagJ * JELLY.gain) / JELLY.max) * pud
+  const jy = -JELLY.squash * Math.tanh(Math.abs(lagJ) / 6) * pud
+  // sloshing: belly follows the sway, bottom follows the belly
+  step(sp.wave1, lx, dt)
+  step(sp.wave2, sp.wave1.x, dt)
+  const cap = v => WAVE.max * Math.tanh((v * WAVE.gain) / WAVE.max) * pud
+  const w1 = cap(sp.wave1.x - lx), w2 = cap(sp.wave2.x - lx)
+  const lSkew = (w2 - w1) * WAVE.skew
+  // the sway measured from rest has an offset; centre it so the twist and the
+  // turn go as far left as right
+  const lxc = lx + meta.logo.x.reduce((m, [a], h) => m + a * hw[h], 0) * amp
+  step(sp.lean, lxc, dt)
+  // flat out (level 4) the orange throws its whole body about: lean and turn grow
+  const leanA = LEAN.k * (1 + LEAN.fast * fast) * sp.lean.x
+  // centred like lxc, so holding the bottom back does not shift it to one side
+  const bxc = bx + meta.butt.reduce((m, H, h) => m + H[0] * hw[h], 0) * amp
+  const anchorPx = -(1 - ANCHOR.keep) * bxc
+  step(sp.turn, lxc, dt)
+  const tMax = TURN.max * (1 + TURN.fast * fast)
+  const turnPx = tMax * Math.tanh((TURN.k * (1 + TURN.fast * fast) * sp.turn.x) / tMax)
+  const yaw = TURN.yaw * Math.tanh(turnPx / TURN.yawSoft)
+  const S = (window.__stats ||= {}); for (const [k, v] of [['L', lagL], ['J', lagJ], ['W1', sp.wave1.x - lx], ['W2', sp.wave2.x - lx], ['H', lagH], ['M', lagM], ['hx', headX], ['T', turnPx], ['Y', yaw], ['lx', lx], ['lxc', lxc]]) S[k] = Math.max(S[k] || 0, Math.abs(v))
   // bottom: wobbles after the body
-  const bLag = step(sp.butt, bx, dt) * 0.8
+  const bLag = step(sp.butt, bx, dt) * (0.05 + 0.15 * pud)
   // eyes: when shaken hard, they lag the head a little (a few px, no rolling)
-  const exLag = step(sp.eyeX, headX, dt), eyLag = step(sp.eyeY, headY, dt)
-  const lim = 1.3 // grid px (~5 px on the picture)
-  const eX = Math.max(-lim, Math.min(lim, exLag * 0.35)) * busy
-  const eY = Math.max(-lim * 0.6, Math.min(lim * 0.6, eyLag * 0.25)) * busy
+  // the main swing's angle: sin(sw) follows the logo's sideways sway
+  const [L2a, L2b] = meta.logo.x[1]
+  const sw = 2 * th + Math.atan2(L2a, L2b)
+  const headTurnPx = HEAD.turn * amp * (1 + HEAD.fast * fast) * Math.sin(sw - 0.3)
+  const eX = HEAD.eyeX * amp * Math.sin(sw - 0.8)
+  const eY = HEAD.eyeY * amp * Math.sin(2 * sw + 0.6)
 
   // idle look-around, only while calm
   let tiltT = 0
@@ -357,25 +586,88 @@ function frame(now) {
     }
   }
   // at full tilt the head also rocks a little with the sway
-  tiltT += fast * 0.035 * Math.sin(th * 2 + 0.6)
+  // with the sway the head tilts too (direct: a slow spring would swallow it)
+  const swayTilt = HEAD.tilt * amp * (1 + HEAD.fast * fast) * Math.sin(sw - 0.6)
   step(sp.tilt, tiltT, dt)
 
-  const kc = [1, 2, 3, 4].map(h => Math.cos(h * th) - 1)
-  const ks = [1, 2, 3, 4].map(h => Math.sin(h * th))
+  const kc = [1, 2, 3, 4].map(h => (Math.cos(h * th) - 1) * hw[h - 1])
+  const ks = [1, 2, 3, 4].map(h => Math.sin(h * th) * hw[h - 1])
   gl.uniform4f(U('kc'), ...kc)
   gl.uniform4f(U('ks'), ...ks)
   gl.uniform1f(U('ampB'), amp)
   gl.uniform1f(U('ampH'), ampH)
   gl.uniform2f(U('hairOff'), hairX, hairY)
   gl.uniform2f(U('eyeOff'), eX, eY)
-  gl.uniform1f(U('tilt'), sp.tilt.x)
+  gl.uniform1f(U('tilt'), sp.tilt.x + swayTilt)
+  gl.uniform1f(U('headTurn'), headTurnPx)
   gl.uniform2f(U('squash'), sx, 1 / sx)
   gl.uniform2f(U('logoShift'), lShift, 0)
+  gl.uniform1f(U('logoRot'), lRot)
+  gl.uniform1f(U('hairRot'), hRot)
+  gl.uniform2f(U('jelly'), jx, jy)
+  gl.uniform2f(U('wave'), w1, w2)
+  gl.uniform1f(U('logoSkew'), lSkew)
+  gl.uniform1f(U('lean'), leanA)
+  gl.uniform1f(U('anchor'), anchorPx)
+  gl.uniform1f(U('turn'), turnPx)
+  gl.uniform1f(U('logoYaw'), yaw)
+  gl.uniform2f(U('mouthS'), 1 / Math.sqrt(my), my)
   gl.uniform2f(U('butt'), bLag, 0)
+  if (copyOn) copyFrame(dt)
   gl.clearColor(0, 0, 0, 0)
   gl.clear(gl.COLOR_BUFFER_BIT)
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   requestAnimationFrame(frame)
+}
+
+// Copy mode: SM moves exactly as the orange does (its recorded motion, its own
+// speeds and its own easing between levels); only the eyes and the mouth are SM's.
+const ORANGE = { hz: [0.33, 0.52, 0.75, 1.2, 1.9], amp: [0.2, 0.33, 0.45, 0.68, 0.95] }
+// On top of the orange's motion: the hair trails the head (radians per grid px
+// of lag, the lag in sway phase), the logo's 3D turn (radians; grid px for half of it).
+const COPY = { hair: 0.0045, hairMax: 0.1, hairLag: 0.9, yaw: 0.5, yawSoft: 14 }
+let oPhase = 0, oHz = ORANGE.hz[0], oLv = 0
+function copyFrame(dt) {
+  const k = 1 - Math.pow(0.02, dt) // the orange eases its sway this fast
+  oLv += (level - oLv) * k
+  oHz += (ORANGE.hz[level] * (fx.speed ?? 1) - oHz) * (1 - Math.pow(0.05, dt))
+  oPhase = (oPhase + 2 * Math.PI * oHz * dt) % (2 * Math.PI * 1000)
+  // self-check: play the orange's recorded phase exactly (side-by-side frames)
+  if (window.__lockPhase != null) { oPhase = window.__lockPhase; oLv = level }
+  const a = Math.min(4, Math.floor(oLv)), b = Math.min(4, a + 1), m = oLv - a
+  gl.uniform1f(U('la'), a)
+  gl.uniform1f(U('lb'), b)
+  gl.uniform1f(U('lmix'), m)
+  const th = oPhase
+  gl.uniform4f(U('kc'), Math.cos(th), Math.cos(2 * th), Math.cos(3 * th), Math.cos(4 * th))
+  gl.uniform4f(U('ks'), Math.sin(th), Math.sin(2 * th), Math.sin(3 * th), Math.sin(4 * th))
+  const st = fx.strength ?? 1
+  gl.uniform1f(U('ampB'), st)
+  gl.uniform1f(U('ampH'), st)
+  // nothing of SM's own made-up sway: the warp is the whole motion
+  for (const n of ['tilt', 'headTurn', 'logoRot', 'logoSkew', 'lean', 'anchor', 'turn']) gl.uniform1f(U(n), 0)
+  for (const n of ['logoShift', 'jelly', 'wave', 'butt', 'hairOff']) gl.uniform2f(U(n), 0, 0)
+  gl.uniform2f(U('squash'), 1, 1)
+  gl.uniform1f(U('eyeRigid'), 0) // the user preferred the face as the warp leaves it
+  // where the head and the logo are being carried, from the same recorded motion
+  const lvAt = (key, t) => {
+    let x = 0
+    for (const [l, w] of [[a, 1 - m], [b, m]]) {
+      const H = meta.levels[l][key]
+      for (let h = 0; h < H.length; h++) x += w * (H[h][0] * Math.cos((h + 1) * t) + H[h][2] * Math.sin((h + 1) * t))
+    }
+    return x * st
+  }
+  // the hair: trails the head and swings after it, the fluffy top most
+  // (a turn about the middle of the head moves the top of the hair the furthest)
+  const hx = lvAt('head', th), hLag = lvAt('head', th - COPY.hairLag)
+  gl.uniform1f(U('hairRot'), COPY.hairMax * Math.tanh((COPY.hair * (hLag - hx)) / COPY.hairMax))
+  // the logo turns with the ball: further out to one side, it turns away more
+  // (narrower, its far side smaller), like print on a round belly
+  gl.uniform1f(U('logoYaw'), COPY.yaw * Math.tanh(lvAt('logo', th) / COPY.yawSoft))
+  // the eyes wander as the orange's do (a little, behind the sway)
+  const oa = ORANGE.amp[a] + (ORANGE.amp[b] - ORANGE.amp[a]) * m
+  gl.uniform2f(U('eyeOff'), HEAD.eyeX * oa * Math.sin(th - 0.8), HEAD.eyeY * oa * Math.sin(2 * th + 0.6))
 }
 
 // ---- only the figure itself takes the mouse -------------------------------------
