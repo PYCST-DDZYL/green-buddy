@@ -1,6 +1,6 @@
 {
   "name": "atg-plugin",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "ATG, a Live2D desktop buddy that sways harder the busier Claude Code is. Type /ATG (or /atg) to call it.",
   "author": { "name": "PYCST-DDZYL", "url": "https://github.com/PYCST-DDZYL" },
   "homepage": "https://github.com/PYCST-DDZYL/green-buddy",
