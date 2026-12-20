@@ -1,8 +1,0 @@
-{
-  "name": "green-buddy",
-  "productName": "绿色小人",
-  "version": "2.0.0",
-  "description": "绿色小人：按参考动图的晃法，整张图连续变形",
-  "main": "main.js",
-  "private": true
-}
