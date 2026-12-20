@@ -1,0 +1,4 @@
+- insert:
+    - id: atg-plugin
+      name: 'atg-plugin'
+      config: {}

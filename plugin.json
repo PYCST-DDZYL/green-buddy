@@ -1,0 +1,10 @@
+{
+  "name": "atg-plugin",
+  "displayName": "ATG",
+  "description": "Type /atg to bring up 奥特钢, a Live2D desktop buddy that sways harder the busier the agent is. It never comes up uncalled.",
+  "version": "1.0.0",
+  "logo": "dsh/icon.svg",
+  "author": { "name": "PYCST-DDZYL", "url": "https://github.com/PYCST-DDZYL" },
+  "homepage": "https://github.com/PYCST-DDZYL/green-buddy",
+  "repository": "https://github.com/PYCST-DDZYL/green-buddy"
+}
