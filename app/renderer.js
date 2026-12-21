@@ -47,6 +47,7 @@ const app = new PIXI.Application({
 })
 
 let level = 0
+let frameStep = 1000 / 60 // ms per frame, smoothed (see model.update below)
 let amp = 0
 let hz = LEVELS[0].hz
 let phase = 0
@@ -157,6 +158,16 @@ function lerp(a, b, k) {
     autoInteract: false,
     autoUpdate: true,
   })
+  // The physics reacts to every change in step size: a stalled frame (the
+  // computer busy for a moment) arriving as one long step jolts the body, which
+  // then rings for a second or two, and that looks like a twitch. So the model
+  // and the sway (frameStep) both run on a smoothed frame time instead: it
+  // follows the screen's real rate, but a stall just gets skipped.
+  const updateModel = model.update.bind(model)
+  model.update = ms => {
+    frameStep += (Math.min(ms, 50) - frameStep) * 0.03
+    updateModel(frameStep)
+  }
   // The bounce's shadow, under the figure.
   const shadow = new PIXI.Graphics()
   app.stage.addChild(shadow)
@@ -587,10 +598,31 @@ function lerp(a, b, k) {
     dream.endFill()
   }
 
+  // The Live2D library's own breathing (a slow drift of the head and body) is
+  // added after this code and stopped at the head's limits: in 狂晃 it pushed
+  // the head past them, which held it flat at the edge for a moment, then
+  // let it go. Its head part is added here instead, before soft() below, so
+  // the head eases into the edge. Same drift, same timing as before.
+  const libBreath = model.internalModel.breath
+  const headBreath = {} // parameter id -> the library's breath settings
+  let breathT = 0
+  if (libBreath) {
+    const keep = []
+    for (const b of libBreath.getParameters()) {
+      if ([P.angleX, P.angleY, P.angleZ].some(p => p && p.id === b.parameterId)) headBreath[b.parameterId] = b
+      else keep.push(b)
+    }
+    libBreath.setParameters(keep)
+  }
+  const drift = p => {
+    const b = p && headBreath[p.id]
+    return b ? ((b.offset + b.peak * Math.sin((2 * Math.PI * breathT) / b.cycle)) * b.weight) / p.half : 0
+  }
+
   let last = performance.now()
   model.internalModel.on('afterMotionUpdate', () => {
     const now = performance.now()
-    const dt = Math.min(0.05, (now - last) / 1000)
+    const dt = frameStep / 1000 // smoothed, the same as the physics gets (see model.update)
     last = now
 
     // Ease towards the target level so changes never jump.
@@ -598,6 +630,7 @@ function lerp(a, b, k) {
     amp = lerp(amp, Math.min(1.25, target.amp * fx.strength), 1 - Math.pow(0.02, dt))
     hz = lerp(hz, target.hz * fx.speed, 1 - Math.pow(0.05, dt))
     phase += Math.PI * 2 * hz * dt
+    breathT += dt
     const ease = k => 1 - Math.pow(k, dt)
     tilt = lerp(tilt, fx.tilt ? target.tilt : 0, ease(0.05))
     nod = lerp(nod, fx.tilt ? target.nod : 0, ease(0.05))
@@ -828,9 +861,9 @@ function lerp(a, b, k) {
     // 夸张 can ask for more than the head can turn. A hard clamp would hold the
     // head at the edge and then snap back; soft() bends into the edge instead.
     // Below 80% of the range it changes nothing.
-    if (P.angleX) set(P.angleX, P.angleX.def + P.angleX.half * soft(a * s1 + rock * BOUNCE.rock * 0.8 + pk.ax))
-    if (P.angleZ) set(P.angleZ, P.angleZ.def + P.angleZ.half * soft(a * 0.85 * s3 + tilt * (1 - 0.8 * pk.wake) + rock * BOUNCE.rock * 0.65 + pk.az))
-    if (P.angleY) set(P.angleY, P.angleY.def + P.angleY.half * soft(a * 0.35 * s2 + nod + hop * 0.6 + lean * 0.35 + tap * 0.5 + air * 0.35 - land * 0.8 + breath * 0.08 * sleepK + pk.ay - nod * 0.8 * pk.wake))
+    if (P.angleX) set(P.angleX, P.angleX.def + P.angleX.half * soft(a * s1 + rock * BOUNCE.rock * 0.8 + pk.ax + drift(P.angleX)))
+    if (P.angleZ) set(P.angleZ, P.angleZ.def + P.angleZ.half * soft(a * 0.85 * s3 + tilt * (1 - 0.8 * pk.wake) + rock * BOUNCE.rock * 0.65 + pk.az + drift(P.angleZ)))
+    if (P.angleY) set(P.angleY, P.angleY.def + P.angleY.half * soft(a * 0.35 * s2 + nod + hop * 0.6 + lean * 0.35 + tap * 0.5 + air * 0.35 - land * 0.8 + breath * 0.08 * sleepK + pk.ay - nod * 0.8 * pk.wake + drift(P.angleY)))
     // Eyes wander with the sway; they look straight out while waiting or off.
     // (Always set: the model keeps last frame's values otherwise.)
     const roam = fx.eyes && !target.wait ? a * (1 - pk.look) : 0
@@ -882,7 +915,24 @@ function lerp(a, b, k) {
   // After physics, before drawing: hold back what is switched off. The head
   // angles have already fed the physics, so the body still moves without them.
   const BODY = ['ParamBodyAngleX', 'ParamBodyAngleY', 'ParamBodyAngleZ', 'Param2', 'Param3'].map(range).filter(Boolean)
+  // In the fastest sway (狂晃) the physics runs the body into the ends of its
+  // range: Param2 (the whole body's swing) then crosses from one end to the
+  // other in two or three frames, and the body's tilt stops dead at its end
+  // and turns straight back. The body snaps over, most of all on the right,
+  // where 奥特钢's arms and belly reach the outline. Eased here, after the
+  // physics, those turns are rounded off; the slower levels never reach the
+  // ends and barely change. (Two easings in a row: starts and stops softly.)
+  const SWING_TAU = 0.08 // seconds
+  const SWING = ['Param2', 'ParamBodyAngleZ'].map(range).filter(Boolean).map(p => ({ p, a: null, b: null }))
   model.internalModel.on('beforeModelUpdate', () => {
+    const k = 1 - Math.exp(-frameStep / 1000 / (SWING_TAU / 2))
+    for (const s of SWING) {
+      const v = core.getParameterValueById(s.p.id)
+      if (s.a === null) s.a = s.b = v
+      s.a += (v - s.a) * k
+      s.b += (s.a - s.b) * k
+      set(s.p, s.b)
+    }
     if (!fx.head) for (const p of [P.angleX, P.angleY, P.angleZ]) if (p) set(p, p.def)
     if (!fx.body) for (const p of BODY) set(p, p.def)
   })
